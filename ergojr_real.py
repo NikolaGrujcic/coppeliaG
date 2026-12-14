@@ -177,7 +177,16 @@ def stitch(folder):
     return out
 
 
-def main():
+def in_notebook_cell():
+    """True when this code was pasted into a Jupyter cell (sys.argv is then the kernel's)."""
+    # .../ipykernel_launcher.py, or .../ipykernel/__main__.py on older Jupyter installs
+    return 'ipykernel' in (sys.argv[0] if sys.argv else '')
+
+
+def main(argv=None):
+    """Run with command line options, or e.g. main(['--step']) from a notebook."""
+    if argv is None and in_notebook_cell():
+        argv = []
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--step', action='store_true', help='pause before every phase')
     ap.add_argument('--direction', choices=['ccw', 'cw'], default='ccw',
@@ -194,7 +203,7 @@ def main():
     ap.add_argument('--photos-dir', default='.', help='where to create the panorama_<time> folder')
     ap.add_argument('--no-stitch', action='store_true', help='only save the photos')
     ap.add_argument('--stitch', metavar='FOLDER', help='only stitch photos saved earlier, no robot')
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     if args.stitch:
         return 0 if stitch(args.stitch) else 1
@@ -279,4 +288,7 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    if in_notebook_cell():
+        main()   # sys.exit() would only print a SystemExit traceback in a notebook
+    else:
+        sys.exit(main())
