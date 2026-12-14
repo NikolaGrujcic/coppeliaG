@@ -127,18 +127,21 @@ def turn(robot, delta, duration, grip_contact, photo_step=0, shoot=None):
 
 
 class Camera(object):
-    """The base camera: pypot's (robot.camera) if it opened one, else OpenCV directly."""
-    def __init__(self, robot):
+    """The base camera, read with OpenCV. The robot is started with camera='dummy',
+    so pypot does not hold the camera and a camera problem cannot stop the robot starting."""
+    def __init__(self, index):
         import cv2
-        self.cv2 = cv2
-        self.pypot = getattr(robot, 'camera', None)
-        self.capture = None if self.pypot is not None else cv2.VideoCapture(0)
-        if self.capture is not None and not self.capture.isOpened():
-            raise RuntimeError('no camera found (is the Pi camera connected and enabled?)')
+        self.capture = cv2.VideoCapture(index)
+        ok = self.capture.isOpened() and self.capture.read()[0]
+        if not ok:
+            self.capture.release()
+            raise RuntimeError(
+                'cannot open camera %d. Check that the camera cable is seated, that the camera is '
+                'enabled (sudo raspi-config, then reboot), and that no other program uses it: '
+                'stop the robot API in the Poppy web interface and restart the notebook kernel. '
+                'Or run without photos: --photo-step 0' % index)
 
     def frame(self):
-        if self.pypot is not None:
-            return self.pypot.frame.copy()
         for _ in range(4):   # drop frames buffered while the robot was moving
             self.capture.grab()
         ok, img = self.capture.read()
@@ -147,8 +150,7 @@ class Camera(object):
         return img
 
     def close(self):
-        if self.capture is not None:
-            self.capture.release()
+        self.capture.release()
 
 
 def stitch(folder):
@@ -203,13 +205,32 @@ def main(argv=None):
     ap.add_argument('--photos-dir', default='.', help='where to create the panorama_<time> folder')
     ap.add_argument('--no-stitch', action='store_true', help='only save the photos')
     ap.add_argument('--stitch', metavar='FOLDER', help='only stitch photos saved earlier, no robot')
+    ap.add_argument('--camera', type=int, default=0, help='OpenCV camera index (default 0 = /dev/video0)')
     args = ap.parse_args(argv)
 
     if args.stitch:
         return 0 if stitch(args.stitch) else 1
 
+    # Check the camera before anything moves, not after the post is gripped.
+    camera = None
+    if args.photo_step > 0:
+        try:
+            camera = Camera(args.camera)
+        except RuntimeError as e:
+            print('Stopped before moving: %s' % e)
+            return 1
+
     from poppy_ergo_jr import PoppyErgoJr   # imported here so --help works off-robot
-    robot = PoppyErgoJr()
+    try:
+        robot = PoppyErgoJr(camera='dummy')
+    except Exception as e:
+        if camera:
+            camera.close()
+        print('\nCould not connect to the motors: %s\n'
+              'Another program is using the motor serial port. Stop the robot API in the Poppy '
+              'web interface. In Jupyter, also restart the kernel if a cell created a robot '
+              'earlier (Kernel > Restart), then run again.' % e)
+        return 1
     try:
         for m in robot.motors:
             m.compliant = False
@@ -241,9 +262,8 @@ def main(argv=None):
         ask('Turn m1 by %+.0f deg. The base should spin the other way on its bearing.' % delta, args.step)
         robot.m1.torque_limit = args.turn_torque
         shoot, folder = None, None
-        if args.photo_step > 0:
+        if camera:
             import cv2
-            camera = Camera(robot)
             folder = os.path.join(args.photos_dir, time.strftime('panorama_%Y%m%d_%H%M%S'))
             os.makedirs(folder)
             shots = []
@@ -255,7 +275,6 @@ def main(argv=None):
                 print('  photo %d at m1 %+.1f deg' % (len(shots), turned_deg))
         turned = turn(robot, delta, args.turn_time, contact, args.photo_step, shoot)
         if shoot:
-            camera.close()
             print('Saved %d photos in %s' % (len(shots), folder))
         report(robot, 'turned')
         print('m1 turned %.1f deg (asked %+.0f). Measure the base rotation on the bearing to compare.'
@@ -285,6 +304,8 @@ def main(argv=None):
             m.goal_position = m.present_position
         time.sleep(.2)
         robot.close()
+        if camera:
+            camera.close()
 
 
 if __name__ == '__main__':
